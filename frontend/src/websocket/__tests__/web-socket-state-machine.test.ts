@@ -22,7 +22,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { WebSocketServer, WebSocket as WsClient } from "ws";
 
 // IMPORTANT: adjust import path to your machine
-import { createWsMachine, RetryPolicy, WsState } from "../web-socket-state-machine";
+import { createWsMachine, WsState } from "../web-socket-state-machine";
 
 // -------------------- Polyfill WebSocket for Node --------------------
 
@@ -144,14 +144,7 @@ function startMockServer(opts: {
 
 describe("WebSocketStateMachine vs mock server", () => {
   it("connects to a normal server and reaches OPEN", async () => {
-    const retry: RetryPolicy = {
-      maxRetries: 5,
-      baseDelayMs: 20,
-      maxDelayMs: 200,
-      jitterRatio: 0, // deterministic for tests
-    };
-
-    const sm = createWsMachine(retry);
+    const sm = createWsMachine();
 
     sm.send({ type: "CONNECT", url: sharedServer!.url });
     await waitForState(sm, "open", 2000);
@@ -161,31 +154,25 @@ describe("WebSocketStateMachine vs mock server", () => {
     await waitForState(sm, "closed", 1000);
   });
 
-  it("retries when the server closes immediately, then eventually connects", async () => {
-    // This test needs a server with special behavior, so create its own
+  it("goes to ERROR on connection failure, can manually reconnect", async () => {
+    // This test creates a server that closes immediately
     const server = await startMockServer({
-      closeOnConnectFirstN: 2, // first 2 connections fail
+      closeOnConnectFirstN: 1, // first connection fails
       closeAfterOpenMs: 0,
       unsolicitedEveryMs: 0,
       closeAfterAnyMessage: false,
     });
 
     try {
-      const retry: RetryPolicy = {
-        maxRetries: 10,
-        baseDelayMs: 20,
-        maxDelayMs: 200,
-        jitterRatio: 0, // deterministic backoff
-      };
+      const sm = createWsMachine();
 
-      const sm = createWsMachine(retry);
-
+      // First connection attempt will fail
       sm.send({ type: "CONNECT", url: server.url });
+      await waitForState(sm, "error", 2000);
 
-      // Because first 2 connections are closed by server, the machine should:
-      // connecting -> error -> waiting_retry -> connecting -> ...
-      // and eventually open.
-      await waitForState(sm, "open", 5000);
+      // Manual reconnect should succeed (server no longer closes immediately)
+      sm.send({ type: "CONNECT", url: server.url });
+      await waitForState(sm, "open", 2000);
 
       // Cleanup: Close the connection
       sm.send({ type: "CLOSE", code: 1000, reason: "test complete" });
@@ -193,72 +180,11 @@ describe("WebSocketStateMachine vs mock server", () => {
     } finally {
       await server.close();
     }
-  }, 10000); // Increase timeout
-
-  it("goes to DEAD after retries exhausted (Option C), then can manually CONNECT again", async () => {
-    // This test needs servers with special behavior, so create its own
-    const server = await startMockServer({
-      closeOnConnectFirstN: 9999, // always fails during test window
-      closeAfterOpenMs: 0,
-      unsolicitedEveryMs: 0,
-      closeAfterAnyMessage: false,
-    });
-
-    try {
-      const retry: RetryPolicy = {
-        maxRetries: 2,
-        baseDelayMs: 20,
-        maxDelayMs: 50,
-        jitterRatio: 0,
-      };
-
-      const sm = createWsMachine(retry);
-
-      sm.send({ type: "CONNECT", url: server.url });
-
-      // We expect it to exhaust retries and become dead.
-      await waitForState(sm, "dead", 5000);
-
-      // Now adjust server so it succeeds by restarting it with closeOnConnectFirstN=0
-      await server.close();
-      const server2 = await startMockServer({
-        closeOnConnectFirstN: 0,
-        closeAfterOpenMs: 0,
-        unsolicitedEveryMs: 0,
-        closeAfterAnyMessage: false,
-      });
-
-      try {
-        // Manual CONNECT should restart from DEAD.
-        sm.send({ type: "CONNECT", url: server2.url });
-        await waitForState(sm, "open", 2000);
-
-        // Cleanup: Close the connection
-        sm.send({ type: "CLOSE", code: 1000, reason: "test complete" });
-        await waitForState(sm, "closed", 1000);
-      } finally {
-        await server2.close();
-      }
-    } finally {
-      // Ensure first server is closed even if test fails early
-      try {
-        await server.close();
-      } catch {
-        // Already closed, ignore error
-      }
-    }
-  }, 10000); // Increase test timeout to 10 seconds
+  });
 
   it("treats unexpected/unhandled WS_MESSAGE in CONNECTING as invalid -> ERROR (if your machine omits that transition)", async () => {
     // This test verifies that invalid events are handled gracefully
-    const retry: RetryPolicy = {
-      maxRetries: 1,
-      baseDelayMs: 20,
-      maxDelayMs: 50,
-      jitterRatio: 0,
-    };
-
-    const sm = createWsMachine(retry);
+    const sm = createWsMachine();
 
     sm.send({ type: "CONNECT", url: sharedServer!.url });
 
@@ -272,7 +198,7 @@ describe("WebSocketStateMachine vs mock server", () => {
 
     // The machine should be in a valid state (not crashed)
     const s = sm.getState();
-    expect(["error", "waiting_retry", "connecting", "dead", "open", "closed"]).toContain(s);
+    expect(["error", "connecting", "open", "closed"]).toContain(s);
 
     // Cleanup
     sm.send({ type: "CLOSE", code: 1000, reason: "test complete" });
