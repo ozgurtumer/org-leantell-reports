@@ -1,0 +1,242 @@
+```text
+You are implementing a STRICT finite state machine (FSM) in TypeScript to manage a WebSocket connection. The design MUST follow these rules:
+
+GOAL
+Build a reusable WS connection state machine with:
+- Explicit states, events, and transitions provided as a transition table.
+- STRICT semantics: every event in every state must have an explicit transition (including self-transitions). No implicit “stay in state”.
+- If an event is received that is not explicitly allowed in the current state, the machine MUST transition to ERROR, immediately disconnect, and start a retry loop with jittered exponential backoff.
+- No optional chaining anywhere (no ?.).
+- No external mutation of state/context: the only way to change state or context is through the machine’s send(event) processing.
+- Retry config MUST be strict and required (no Partial config). No defaults inside the machine; caller must provide full config.
+- Retry logic must be isolated into separate objects and functions (RetryPolicy, RetryRuntime, Retry object + helper functions).
+- The WS machine is a stand-alone component and does not include application/grid logic.
+
+LANGUAGE & STYLE
+- TypeScript, with strong typing.
+- Use discriminated unions for events (and optionally for state models).
+- Use a transition table object keyed by state and event.type.
+- Use an internal event queue so actions can enqueue follow-up events without recursion issues.
+- Avoid any asynchronous “state changes” outside send(). Timers are allowed only if they dispatch events back into the machine via send().
+
+STATES
+Implement these connection states:
+- "idle"           : not connected, no active socket
+- "connecting"     : socket created, waiting for onopen
+- "open"           : connected
+- "closing"        : close requested, waiting for onclose
+- "closed"         : closed intentionally or after close handshake
+- "error"          : error encountered OR invalid event encountered
+- "waiting_retry"  : retry timer running, waiting to attempt reconnect
+- "dead"           : retries exhausted; no auto reconnect; manual CONNECT allowed
+
+EVENTS
+Implement these events as a discriminated union with a "type" string:
+Client-driven:
+- { type: "CONNECT", url: string }               // manual connect or reconnect
+- { type: "CLOSE", code: number, reason: string } // manual close request
+
+WS-driven (from WebSocket callbacks):
+- { type: "WS_OPEN" }
+- { type: "WS_MESSAGE", data: unknown }         // (allowed only if explicitly transitioned; can be a self-transition)
+- { type: "WS_ERROR", error: unknown }
+- { type: "WS_CLOSED", code: number, reason: string }
+
+Retry-driven (internal machine events):
+- { type: "SCHEDULE_RETRY" }                    // schedule timer or exhaust
+- { type: "RETRY_FIRED" }                       // timer fired; attempt reconnect now
+- { type: "RETRIES_EXHAUSTED" }                 // explicit transition to dead
+
+STRICT CONFIG (REQUIRED)
+Create a strict retry policy type (NO optional fields):
+type RetryPolicy = {
+  maxRetries: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+  jitterRatio: number; // 0..1
+};
+
+Retry runtime:
+type RetryRuntime = {
+  attempt: number; // attempts already made
+  timerId: ReturnType<typeof setTimeout> | null;
+};
+
+Retry object:
+type Retry = {
+  policy: RetryPolicy;
+  runtime: RetryRuntime;
+};
+
+Retry helper functions MUST be isolated (separate module or section):
+- clamp01(x:number):number
+- jitteredBackoffMs(policy, attempt): number
+  - cap = min(maxDelayMs, baseDelayMs * 2^(attempt-1))
+  - full jitter: random in [0..cap]
+  - jitterRatio blends deterministic cap and full jitter:
+    delay = (1-jitterRatio)*cap + jitterRatio*(random*cap)
+- clearRetryTimer(retry): Retry
+- resetRetry(retry): Retry (attempt=0, timerId cleared)
+- canRetry(retry): boolean (attempt < maxRetries)
+- scheduleRetry(retry, send): Retry
+  - clears existing timer
+  - increments attempt by 1
+  - computes delay via jitteredBackoffMs
+  - sets timerId that calls send({type:"RETRY_FIRED"}) exactly once
+
+CONTEXT
+Context must be strict (no optional fields). Do not use undefined; use null where absence is needed.
+type WsContext = {
+  url: string;                 // current url; empty string allowed for initial
+  ws: WebSocket | null;        // active ws or null
+  retry: Retry;                // retry policy + runtime
+  lastError: unknown;          // last error or null-like value; use null explicitly if needed
+};
+
+You MUST ensure that context updates happen only by returning a new context object from transition actions (immutability style). Do not let external code mutate the live context; return snapshots via structuredClone.
+
+ENGINE REQUIREMENTS
+Implement a small strict FSM engine:
+- state: WsState (private)
+- ctx: WsContext (private)
+- send(event): void
+- getState(): WsState
+- getContext(): WsContext snapshot (structuredClone)
+- Transition table: transitions[state][event.type] -> { target, action? }
+- Every missing transition MUST be handled by “invalid event policy”:
+  - Transition to "error"
+  - Disconnect (close ws if not null; clear ws to null; clear retry timer)
+  - Set lastError to an object describing invalid event, fromState, event payload
+  - Enqueue follow-up event SCHEDULE_RETRY
+- Use an internal FIFO queue so if an action calls send(), it just enqueues events and processing continues in order.
+- No recursion; send must be re-entrant safe via a processing flag.
+
+WEBSOCKET ATTACHMENT
+When a WebSocket is created, attach handlers that only dispatch events back into the machine:
+- ws.onopen  -> send({type:"WS_OPEN"})
+- ws.onmessage -> send({type:"WS_MESSAGE", data: m.data})
+- ws.onerror -> send({type:"WS_ERROR", error: e})
+- ws.onclose -> send({type:"WS_CLOSED", code: c.code, reason: c.reason})
+
+No other side effects should mutate machine state.
+
+DISCONNECT RULES
+Implement a helper function disconnect(ctx): WsContext that:
+- clears retry timer via retry helper (clearRetryTimer)
+- if ctx.ws != null then ctx.ws.close()
+- sets ws to null
+- returns new context
+
+TRANSITION BEHAVIOR (MUST IMPLEMENT EXACTLY)
+Define transitions for each state:
+
+IDLE
+- CONNECT -> CONNECTING
+  - resetRetry
+  - set url
+  - create ws, attach handlers, store ws
+- Any other event -> INVALID => error flow (via missing transition policy)
+
+CONNECTING
+- WS_OPEN -> OPEN
+  - resetRetry (successful connect resets attempts)
+  - clear lastError
+- WS_ERROR -> ERROR
+  - disconnect
+  - set lastError
+  - enqueue SCHEDULE_RETRY
+- WS_CLOSED -> ERROR (unexpected close during connecting)
+  - disconnect (ws should already be closed, but be defensive)
+  - set lastError
+  - enqueue SCHEDULE_RETRY
+- CLOSE -> CLOSING
+  - if ws != null close(ws, code, reason)
+  - keep url
+- WS_MESSAGE: decide strictness:
+  - Either make it illegal (omit transition) OR explicitly self-transition to CONNECTING.
+  - Choose ONE and implement explicitly. Default: illegal (omit transition) unless stated otherwise.
+
+OPEN
+- WS_MESSAGE -> OPEN (explicit self-transition; action may be no-op)
+- WS_ERROR -> ERROR
+  - disconnect
+  - set lastError
+  - enqueue SCHEDULE_RETRY
+- WS_CLOSED -> ERROR (unexpected close)
+  - disconnect
+  - set lastError
+  - enqueue SCHEDULE_RETRY
+- CLOSE -> CLOSING
+  - close(ws, code, reason)
+
+CLOSING
+- WS_CLOSED -> CLOSED
+  - disconnect (ensure ws null)
+- WS_ERROR -> ERROR
+  - disconnect
+  - set lastError
+  - enqueue SCHEDULE_RETRY
+
+CLOSED
+- CONNECT -> CONNECTING (manual reconnect)
+  - resetRetry
+  - create ws, attach handlers, store ws
+- CLOSE -> CLOSED (explicit self-transition; no-op) OR treat as invalid. Pick one and implement explicitly (prefer self-transition no-op).
+
+ERROR
+- SCHEDULE_RETRY -> WAITING_RETRY OR DEAD
+  - If retry.runtime.attempt >= policy.maxRetries:
+    - enqueue RETRIES_EXHAUSTED and remain in ERROR OR directly transition to DEAD via explicit event.
+    - MUST use explicit event RETRIES_EXHAUSTED to move to DEAD (no branching target inside one transition).
+  - Else:
+    - scheduleRetry(ctx.retry, send) which sets a timer to dispatch RETRY_FIRED
+    - store updated retry
+- RETRIES_EXHAUSTED -> DEAD
+- CONNECT -> CONNECTING (manual override restart)
+  - disconnect (clear timers, close ws)
+  - resetRetry
+  - set url, create ws, attach handlers, store ws
+
+WAITING_RETRY
+- RETRY_FIRED -> CONNECTING
+  - clear retry timer (timer should be cleared as part of scheduleRetry logic or explicitly here)
+  - create ws using ctx.url, attach handlers, store ws
+- CLOSE -> CLOSED
+  - disconnect
+  - resetRetry? (Decide: on manual close, reset attempts to 0; implement and document)
+- Any WS_* events are invalid unless explicitly allowed (likely omit transitions to force invalid-event policy)
+
+DEAD
+- CONNECT -> CONNECTING (manual restart)
+  - disconnect (defensive)
+  - resetRetry
+  - set url, create ws, attach handlers, store ws
+- CLOSE -> CLOSED (explicit) OR self-transition; choose and implement.
+
+TESTABILITY REQUIREMENTS
+- Provide a small demo usage snippet:
+  - Create machine with strict RetryPolicy
+  - send CONNECT
+  - show how events from ws handlers flow into send
+- Provide simple unit-test friendly design:
+  - export jitteredBackoffMs and scheduleRetry
+  - allow injecting a timer function optionally (optional but helpful). If you inject timers, do so strictly without optional chaining; require dependency object.
+
+STRICTNESS CHECKS
+- Search and remove all optional chaining (?.) and nullish coalescing (??) if it causes optional reads.
+- Do not declare optional properties in types (no field?:).
+- Ensure every state has a transitions entry in the table, even if empty.
+- Ensure every “stay in state” is implemented as an explicit transition with target equal to current state.
+
+DELIVERABLES
+Return:
+1) A single TypeScript file implementing:
+   - Retry types + helper functions (isolated section)
+   - WS state machine types (states, events, context)
+   - strict FSM engine with queue
+   - transitions table for all states
+   - createWsMachine(retryPolicy: RetryPolicy) factory
+2) A short usage example at bottom.
+
+Do NOT include explanations in the final output. Output TypeScript code only.
+```

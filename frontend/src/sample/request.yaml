@@ -1,0 +1,28 @@
+columns:
+  - column: market
+    agg: first
+
+  - column: delta
+    agg: sum
+    label: Total Delta
+
+  - column: delta
+    agg: avg
+    label: Avg Delta
+
+pivot:
+  path: [Account, Book]
+
+  columns:
+    - column: mv
+      agg: sum
+    - column: benchmarkMV
+      agg: sum
+
+tree:
+  path: [InstrumentType, Sector, SubSector, Instrument]
+  exceptions:
+    - on: Cash
+      path: [InstrumentType, Currency, Instrument]
+    - on: Bond/Oil%20%2F%20Gas
+      path: [InstrumentType, Sector, Instrument]

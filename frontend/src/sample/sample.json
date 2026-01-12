@@ -1,0 +1,229 @@
+{
+  "meta": {
+    "schemaVersion": 51,
+    "columns": [
+      {
+        "id": "route",
+        "name": "Route",
+        "type": "string",
+        "pinned": "left"
+      },
+      {
+        "id": "parentRoute",
+        "name": "Parent Route",
+        "type": "string"
+      },
+      {
+        "id": "hasChildren",
+        "name": "Has Children",
+        "type": "boolean"
+      },
+      {
+        "id": "market",
+        "name": "Market",
+        "type": "string"
+      },
+      {
+        "id": "Total Delta",
+        "name": "Total Delta",
+        "type": "number"
+      },
+      {
+        "id": "Avg Delta",
+        "name": "Avg Delta",
+        "type": "number"
+      }
+    ],
+    "pivot": {
+      "routes": [
+        "AccountA.Book1",
+        "AccountA.Book2",
+        "AccountB.Book1"
+      ],
+      "measures": [
+        {
+          "id": "mv",
+          "name": "MV",
+          "type": "number"
+        },
+        {
+          "id": "benchmarkMV",
+          "name": "Benchmark MV",
+          "type": "number"
+        }
+      ]
+    }
+  },
+  "rows": {
+    "columns": [
+      "route",
+      "parentRoute",
+      "hasChildren",
+      "market",
+      "Total Delta",
+      "Avg Delta",
+      "AccountA.Book1.mv",
+      "AccountA.Book1.benchmarkMV",
+      "AccountA.Book2.mv",
+      "AccountA.Book2.benchmarkMV",
+      "AccountB.Book1.mv",
+      "AccountB.Book1.benchmarkMV"
+    ],
+    "data": [
+      [
+        "Cash",
+        null,
+        true,
+        "GLOBAL",
+        0,
+        0,
+        1660000,
+        1500000,
+        500000,
+        500000,
+        750000,
+        750000
+      ],
+      [
+        "Cash/USD",
+        "Cash",
+        true,
+        "FX",
+        0,
+        0,
+        1000000,
+        1000000,
+        500000,
+        500000,
+        750000,
+        750000
+      ],
+      [
+        "Cash/USD/CASH_USD_001",
+        "Cash/USD",
+        false,
+        "FX",
+        0,
+        0,
+        600000,
+        600000,
+        300000,
+        300000,
+        500000,
+        500000
+      ],
+      [
+        "Cash/USD/CASH_USD_002",
+        "Cash/USD",
+        false,
+        "FX",
+        0,
+        0,
+        400000,
+        400000,
+        200000,
+        200000,
+        250000,
+        250000
+      ],
+      [
+        "Bond",
+        null,
+        true,
+        "GLOBAL",
+        90000,
+        90000,
+        550000,
+        555000,
+        270000,
+        268000,
+        430000,
+        425000
+      ],
+      [
+        "Bond/Energy",
+        "Bond",
+        true,
+        "FI",
+        60000,
+        60000,
+        300000,
+        305000,
+        150000,
+        152000,
+        180000,
+        175000
+      ],
+      [
+        "Bond/Energy/OilGas",
+        "Bond/Energy",
+        true,
+        "FI",
+        40000,
+        40000,
+        220000,
+        225000,
+        90000,
+        92000,
+        120000,
+        118000
+      ],
+      [
+        "Bond/Energy/OilGas/BOND_001",
+        "Bond/Energy/OilGas",
+        false,
+        "FI",
+        12000,
+        12000,
+        120000,
+        122000,
+        60000,
+        61000,
+        50000,
+        49000
+      ],
+      [
+        "Bond/Energy/OilGas/BOND_002",
+        "Bond/Energy/OilGas",
+        false,
+        "FI",
+        8000,
+        8000,
+        100000,
+        103000,
+        30000,
+        31000,
+        70000,
+        69000
+      ],
+      [
+        "Bond/Oil%20%2F%20Gas",
+        "Bond",
+        true,
+        "FI",
+        10000,
+        10000,
+        10000,
+        11000,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        "Bond/Oil%20%2F%20Gas/BOND_999",
+        "Bond/Oil%20%2F%20Gas",
+        false,
+        "FI",
+        10000,
+        10000,
+        10000,
+        11000,
+        null,
+        null,
+        null,
+        null
+      ]
+    ]
+  }
+}

@@ -1,0 +1,166 @@
+You are an engineering agent. Implement a minimal 2-tab React widget that lets a user (1) describe a report in plain English and (2) edit the resulting report-spec DSL, with full grammar validation via ANTLR and editor autocomplete.
+
+GOAL
+Build a “Describe → DSL” editor where the DSL grammar is fully defined and validated by ANTLR.
+The user describes the report in natural language; the system generates a textual DSL (YAML-like).
+The DSL editor validates the entire document using ANTLR, not partial heuristics.
+
+UI STRUCTURE
+Tabs:
+1) “Describe”
+2) “Spec”
+
+Tab 1 — Describe
+- Large textarea for natural-language description
+- “Generate Spec” button
+- Read-only “Proposed Spec” preview area
+- “Apply” button (only enabled if Proposed Spec is valid per ANTLR)
+- Display grammar errors if invalid
+
+Tab 2 — Spec
+- Monaco editor showing the canonical DSL text
+- Real-time validation using ANTLR
+- Red squiggles produced ONLY from ANTLR syntax errors
+- Autocomplete driven by grammar context
+
+STATE MODEL
+- descriptionText: string
+- specText: string               // canonical source of truth
+- proposedSpecText: string|null
+- parseErrors: Array<{line, column, message}>
+
+ANTLR REQUIREMENTS
+Define a single ANTLR grammar that parses the FULL report-spec DSL.
+
+The DSL is YAML-like but grammar-controlled.
+
+SUPPORTED STRUCTURE (order flexible)
+- columns
+- pivot
+- tree
+- exceptions
+
+GRAMMAR SHAPE (conceptual, not exact syntax)
+spec
+  : section*
+section
+  : columnsSection
+  | pivotSection
+  | treeSection
+  | exceptionsSection
+
+columnsSection
+  : 'columns:' NL columnEntry+
+columnEntry
+  : '-' 'column:' IDENT NL
+    'agg:' AGG NL
+    ('label:' STRING NL)?
+
+pivotSection
+  : 'pivot:' NL
+    'path:' pathList NL
+    'columns:' NL columnEntry+
+
+treeSection
+  : 'tree:' NL
+    'path:' pathList NL
+
+exceptionsSection
+  : 'exceptions:' NL exceptionEntry+
+exceptionEntry
+  : '-' 'on:' STRING NL
+    'path:' pathList NL
+
+pathList
+  : '[' IDENT (',' IDENT)* ']'
+
+Tokens
+- IDENT: [A-Za-z_][A-Za-z0-9_]*
+- AGG: 'sum' | 'avg' | 'first' | 'min' | 'max'
+- STRING: quoted string (double quotes required for spaces or slashes)
+- NL: newline
+- INDENTATION: do NOT attempt full YAML indentation rules; assume consistent indentation and parse line-based structure
+
+ANTLR NOTES
+- Use antlr4ts
+- Grammar should be error-tolerant enough to parse partial documents
+- Collect syntax errors via a custom error listener
+- Each syntax error should be converted into a Monaco marker
+- Marker ranges:
+  - underline the offending token if available
+  - otherwise underline the full line
+
+MONACO INTEGRATION
+- Language id: custom (e.g. "reportDsl")
+- Register:
+  - completion provider
+  - diagnostic markers from ANTLR
+
+AUTOCOMPLETE RULES (hard-coded lists)
+- After `column:` → suggest columns:
+  ["market","delta","mv","benchmarkMV"]
+- Inside `path: [ ... ]` → suggest dimensions:
+  ["Account","Book","InstrumentType","Sector","SubSector","Instrument","Currency"]
+- After `agg:` → suggest:
+  ["sum","avg","first","min","max"]
+
+Completion must be context-aware:
+- Use ANTLR parse context (preferred)
+- Or minimal heuristics tied to current line + tokens if needed
+- Replace only the current token fragment
+
+LLM INTEGRATION
+Implement:
+generateSpecFromDescription(description: string, currentSpec: string): Promise<string>
+
+For now:
+- Provide a stub that returns a valid example spec so the app runs without API keys
+- Leave placeholder for real LLM call
+
+When calling an LLM, use THIS PROMPT TEMPLATE:
+
+SYSTEM:
+You convert a user’s natural-language report description into a report-spec DSL that must conform exactly to the provided grammar. Output the DSL text only. Do not include explanations. Do not invent new keys. Use only the allowed aggregations, columns, and dimensions. Quote any string containing spaces or '/'.
+
+USER:
+Allowed columns:
+["market","delta","mv","benchmarkMV"]
+
+Allowed dimensions:
+["Account","Book","InstrumentType","Sector","SubSector","Instrument","Currency"]
+
+Allowed aggregations:
+["sum","avg","first","min","max"]
+
+Existing spec (if any):
+<CURRENT_SPEC>
+
+User description:
+<DESCRIPTION>
+
+Produce a complete, valid DSL document. Preserve existing sections unless the user explicitly asks to change them. Output DSL only.
+
+VALIDATION FLOW
+- On Generate:
+  - Call generateSpecFromDescription
+  - Store result as proposedSpecText
+  - Run ANTLR parse
+  - If parse errors exist → show them; disable Apply
+- On Apply:
+  - If proposedSpecText parses cleanly → set specText = proposedSpecText
+- On Spec edit:
+  - Re-parse on change (debounced)
+  - Update Monaco markers
+
+DELIVERABLES
+- Full ANTLR grammar file (ReportSpec.g4)
+- React component implementing the 2-tab widget
+- Monaco completion + marker wiring
+- Clear comments explaining grammar assumptions and editor flow
+- npm install list and ANTLR TS generation command
+
+ACCEPTANCE CRITERIA
+- Invalid DSL anywhere produces red squiggles from ANTLR
+- Autocomplete is context-aware for column / path / agg
+- Generated spec is only applied if grammar-valid
+- No YAML parsing heuristics are used for correctness; ANTLR is authoritative
